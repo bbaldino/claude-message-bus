@@ -6,14 +6,38 @@
 //! 2026-10-14: real relayed work threads (spec rounds, status reports, deploy
 //! loops) regularly ran 20-40 messages and kept tripping it. It is still a
 //! backstop, not a working limit; `serve --exchange-cap N` tunes it per bus.
+//!
+//! Since 2026-12-08 the cap counts agent messages within a window (30 minutes
+//! by default, `serve --exchange-window M`), not since the last human input.
+//! Relayed messages never reset the count, so under the all-time counter every
+//! pair of agents that worked together reached 50 eventually: on the live bus
+//! every pause at 50 had taken 12 hours to 40 days to accumulate, and none was
+//! a loop. A loop does its 50 in minutes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
 pub const DEFAULT_CAP: u32 = 50;
 pub const DEFAULT_MIN_INTERVAL_MS: i64 = 2000;
+/// The cap counts agent messages within this span, not since the room began:
+/// a runaway loop sends its 50 in minutes, while two agents that work together
+/// all week reach 50 only by adding up days of ordinary traffic.
+pub const DEFAULT_WINDOW_MS: i64 = 30 * 60 * 1000;
+
+/// `--exchange-window <minutes>`.
+pub fn parse_exchange_window(raw: Option<&str>) -> Result<i64, String> {
+    match raw {
+        None => Ok(DEFAULT_WINDOW_MS),
+        Some(v) => match v.parse::<i64>() {
+            Ok(n) if n > 0 => Ok(n * 60 * 1000),
+            _ => Err(format!(
+                "--exchange-window must be a whole number of minutes, at least 1, got {v:?}"
+            )),
+        },
+    }
+}
 
 /// The `--exchange-cap` value for `serve`: absent means `DEFAULT_CAP`. Zero and
 /// non-numbers are refused rather than defaulted, so a typo cannot silently run
@@ -34,11 +58,11 @@ pub fn parse_exchange_cap(raw: Option<&str>) -> Result<u32, String> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum GuardVerdict {
     /// `cleared_pause` says this send did not merely pass the guards, it
-    /// *un-paused* the room: the exchange counter was at or over the cap and a
-    /// human speaking zeroed it (see `check`'s `is_human` branch).
+    /// *un-paused* the room: it was paused and a human speaking cleared it (see
+    /// `check`'s `is_human` branch).
     ///
     /// It exists so the caller can append the matching `resumed` event. The
-    /// guard is the only thing that knows a pause was cleared — the counter is
+    /// guard is the only thing that knows a pause was cleared — pause state is
     /// in memory here — and the audit log is the only durable record of pause
     /// state, which `Store::room_flag` derives the operator-facing `needs_you`
     /// from. Before this, the two disagreed forever: the room resumed and the
@@ -57,8 +81,11 @@ pub enum GuardVerdict {
 
 #[derive(Default)]
 struct RoomState {
-    /// Messages in this room since the last human input.
-    exchanges: u32,
+    /// When each agent message still inside the window was sent, oldest first.
+    sends: VecDeque<i64>,
+    /// Set when the cap is reached. Sticky: only a human (or `resume`) clears
+    /// it, never the burst ageing out of the window.
+    paused: bool,
     /// Last send time per agent, for the rate limit.
     last_send: HashMap<String, i64>,
 }
@@ -67,6 +94,7 @@ struct RoomState {
 pub struct Guards {
     cap: u32,
     min_interval_ms: i64,
+    window_ms: i64,
     rooms: Arc<Mutex<HashMap<String, RoomState>>>,
 }
 
@@ -81,8 +109,18 @@ impl Guards {
         Self {
             cap,
             min_interval_ms,
+            window_ms: DEFAULT_WINDOW_MS,
             rooms: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_window_ms(mut self, window_ms: i64) -> Self {
+        self.window_ms = window_ms;
+        self
+    }
+
+    pub fn window_ms(&self) -> i64 {
+        self.window_ms
     }
 
     /// `now_ms` is passed in rather than read here so the rate limit is
@@ -113,18 +151,18 @@ impl Guards {
         // person typing is not a runaway loop, and throttling someone mid-interjection
         // would be maddening.
         if is_human {
-            // Read the counter *before* zeroing it: at or over the cap means this
-            // room was paused and this send is what lifts the pause, which the
-            // caller has to record as a `resumed` event.
-            let cleared_pause = state.exchanges >= self.cap;
-            state.exchanges = 0;
+            // Read the pause *before* clearing it: a paused room is one this send
+            // lifts, which the caller has to record as a `resumed` event.
+            let cleared_pause = state.paused;
+            state.paused = false;
+            state.sends.clear();
             state.last_send.insert(agent.to_string(), now_ms);
             return GuardVerdict::Allow { cleared_pause };
         }
 
-        if state.exchanges >= self.cap {
+        if state.paused {
             return GuardVerdict::Paused {
-                count: state.exchanges,
+                count: state.sends.len() as u32,
             };
         }
 
@@ -139,7 +177,19 @@ impl Guards {
             }
         }
 
-        state.exchanges += 1;
+        while state
+            .sends
+            .front()
+            .is_some_and(|&t| t <= now_ms - self.window_ms)
+        {
+            state.sends.pop_front();
+        }
+        state.sends.push_back(now_ms);
+        // Reaching the cap pauses the room for the next send, so the message
+        // that fills the window is still delivered.
+        if state.sends.len() as u32 >= self.cap {
+            state.paused = true;
+        }
         state.last_send.insert(agent.to_string(), now_ms);
         // An agent's send never lifts a pause — reaching the cap is what
         // creates one, and it returned `Paused` above.
@@ -150,12 +200,13 @@ impl Guards {
 
     pub async fn reset(&self, room: &str) {
         if let Some(state) = self.rooms.lock().await.get_mut(room) {
-            state.exchanges = 0;
+            state.paused = false;
+            state.sends.clear();
         }
     }
 
-    /// Clear the exchange counter for each of `rooms`, returning the ones that
-    /// were actually paused (at or over the cap) and are therefore now resumed.
+    /// Clear the pause and the window for each of `rooms`, returning the ones
+    /// that were actually paused and are therefore now resumed.
     ///
     /// The return value is what lets the caller append one `resumed` event per
     /// genuinely lifted pause. Rooms that were merely part-way through their
@@ -167,10 +218,11 @@ impl Guards {
         let mut resumed = Vec::new();
         for r in rooms {
             if let Some(state) = guard.get_mut(r) {
-                if state.exchanges >= self.cap {
+                if state.paused {
                     resumed.push(r.clone());
                 }
-                state.exchanges = 0;
+                state.paused = false;
+                state.sends.clear();
             }
         }
         resumed
@@ -377,6 +429,85 @@ mod tests {
             g.check("paused", "caas", 3, false).await,
             GuardVerdict::Allow { .. }
         ));
+    }
+
+    /// Two agents that work together all week must never trip the cap just
+    /// by adding up: only a burst inside the window counts.
+    #[tokio::test]
+    async fn messages_spread_wider_than_the_window_never_pause() {
+        let g = Guards::new(3, 0).with_window_ms(1_000);
+        for i in 0..20 {
+            assert!(
+                matches!(
+                    g.check("r", "caas", i * 600, false).await,
+                    GuardVerdict::Allow { .. }
+                ),
+                "message {i} at {}ms should pass: at most 2 land in any 1s",
+                i * 600
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_burst_inside_the_window_pauses() {
+        let g = Guards::new(3, 0).with_window_ms(1_000);
+        for t in [0, 100, 200] {
+            assert!(matches!(
+                g.check("r", "caas", t, false).await,
+                GuardVerdict::Allow { .. }
+            ));
+        }
+        assert!(matches!(
+            g.check("r", "caas", 300, false).await,
+            GuardVerdict::Paused { count: 3 }
+        ));
+    }
+
+    /// A pause waits for a human: the burst ageing out of the window does not
+    /// quietly let the agents carry on.
+    #[tokio::test]
+    async fn a_pause_outlives_the_window() {
+        let g = Guards::new(2, 0).with_window_ms(1_000);
+        g.check("r", "caas", 0, false).await;
+        g.check("r", "caas", 1, false).await;
+        assert!(matches!(
+            g.check("r", "caas", 2, false).await,
+            GuardVerdict::Paused { .. }
+        ));
+        assert!(matches!(
+            g.check("r", "caas", 1_000_000, false).await,
+            GuardVerdict::Paused { .. }
+        ));
+        g.reset("r").await;
+        assert!(matches!(
+            g.check("r", "caas", 1_000_001, false).await,
+            GuardVerdict::Allow { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_default_window_is_thirty_minutes() {
+        assert_eq!(DEFAULT_WINDOW_MS, 30 * 60 * 1000);
+        let g = Guards::default();
+        assert_eq!(g.window_ms(), DEFAULT_WINDOW_MS);
+        // A minute apart, at most 30 fall inside any 30-minute window.
+        for i in 0..60 {
+            assert!(
+                matches!(
+                    g.check("r", "a", i * 60_000, false).await,
+                    GuardVerdict::Allow { .. }
+                ),
+                "message {i} should pass"
+            );
+        }
+    }
+
+    #[test]
+    fn the_exchange_window_flag_defaults_and_validates() {
+        assert_eq!(parse_exchange_window(None), Ok(DEFAULT_WINDOW_MS));
+        assert_eq!(parse_exchange_window(Some("10")), Ok(10 * 60 * 1000));
+        assert!(parse_exchange_window(Some("0")).is_err());
+        assert!(parse_exchange_window(Some("soon")).is_err());
     }
 
     #[test]

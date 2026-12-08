@@ -36,7 +36,8 @@ fn usage() -> ! {
     eprintln!();
     eprintln!(
         "  claude-bus serve [--port 7777] [--data ./data] [--relayer <name>]... \
-         [--relayer-secret <s>] [--reserve-name <n>]... [--exchange-cap 50]"
+         [--relayer-secret <s>] [--reserve-name <n>]... [--exchange-cap 50] \
+         [--exchange-window 30]"
     );
     eprintln!("  claude-bus agent [--bus ws://host:7777/ws] [--name <n>] [--name-template <t>]");
     eprintln!(
@@ -85,12 +86,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::process::exit(2);
                 }
             };
+            let exchange_window_ms = match claude_bus::bus::delivery::parse_exchange_window(
+                flag(&args, "--exchange-window").as_deref(),
+            ) {
+                Ok(ms) => ms,
+                Err(e) => {
+                    eprintln!("claude-bus serve: {e}");
+                    std::process::exit(2);
+                }
+            };
             claude_bus::bus::serve(
                 port,
                 std::path::PathBuf::from(data),
                 relayers,
                 participants,
                 exchange_cap,
+                exchange_window_ms,
             )
             .await?;
             Ok(())

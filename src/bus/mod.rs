@@ -154,6 +154,7 @@ pub async fn serve(
     relayers: Relayers,
     participants: ParticipantConfig,
     exchange_cap: u32,
+    exchange_window_ms: i64,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     eprintln!("claude-bus listening on 0.0.0.0:{port}");
@@ -169,11 +170,15 @@ pub async fn serve(
     }
     // Logged for the same reason as the relayers: the running value is otherwise
     // invisible, and "rooms pause at the wrong count" has no other trace.
-    eprintln!("exchange cap: {exchange_cap}");
+    eprintln!(
+        "exchange cap: {exchange_cap} agent messages per {} min",
+        exchange_window_ms / 60_000
+    );
     serve_on_full(
         listener,
         data_dir,
-        Guards::new(exchange_cap, delivery::DEFAULT_MIN_INTERVAL_MS),
+        Guards::new(exchange_cap, delivery::DEFAULT_MIN_INTERVAL_MS)
+            .with_window_ms(exchange_window_ms),
         Keepalive::default(),
         Registry::new(),
         relayers,

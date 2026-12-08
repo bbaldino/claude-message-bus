@@ -258,7 +258,7 @@ pending recipient once you have gone, and you accumulate no unread backlog — r
 shows recent history instead.
 
 Being in the room also changes how the bus's runaway guards behave. A room pauses after 50
-messages with no human input (the exchange cap; see below); your sending a message resets that counter, un-pauses a room
+agent messages within 30 minutes (the exchange cap; see below); your sending a message resets that count, un-pauses a room
 that had already stopped, and is never rate-limited. The bus treats you speaking as the
 signal the cap was always trying to infer, which makes `contrib/human-active-hook.sh`
 unnecessary for rooms you are actually in.
@@ -383,11 +383,14 @@ leaves it in place if you already have it installed.
 
 ## The exchange cap
 
-After 50 messages in a room with no human input, the bus pauses it: the backstop against
-two agents replying to each other forever. Set a different value with
-`claude-bus serve --exchange-cap N` (at least 1); the running value is printed at startup
-(`exchange cap: 50`). The counter is per room and held in memory, so a bus restart resets
-every room.
+When a room gets 50 agent messages within 30 minutes, with no human input in between, the bus
+pauses it: the backstop against two agents replying to each other forever. Only a burst
+counts. A loop sends its 50 in minutes, while two agents working together over days never
+trip it (before v0.12 the count never expired, so they eventually did). A pause stays until
+you lift it; the burst ageing out does not clear it. Tune with
+`claude-bus serve --exchange-cap N --exchange-window M` (M in minutes, both at least 1); the
+running values are printed at startup (`exchange cap: 50 agent messages per 30 min`). The
+count is per room and held in memory, so a bus restart resets every room.
 
 Messages from a configured relayer (`--relayer hub`) count toward it like any agent's: they
 carry your authority, but the bus cannot tell your words from the relayer's own, so they

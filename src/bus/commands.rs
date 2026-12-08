@@ -188,8 +188,9 @@ pub(crate) async fn do_send(
                 )
                 .await;
             let reason = format!(
-                "{count} messages in this room with no human input. \
-                 Tell your human, and call resume once they say to continue."
+                "{count} agent messages in this room within {} minutes, with no human input. \
+                 Tell your human, and call resume once they say to continue.",
+                app.guards.window_ms() / 60_000
             );
             return SendOutcome::Paused {
                 room,

@@ -3327,3 +3327,31 @@ async fn a_send_frame_without_files_from_an_older_agent_still_sends() {
         other => panic!("expected Message, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn the_cap_counts_only_messages_inside_the_window() {
+    // Cap 2 per 150ms: messages 250ms apart never share a window, so they all
+    // go through, while two sent back to back pause the room.
+    let guards = claude_bus::bus::delivery::Guards::new(2, 0).with_window_ms(150);
+    let (_d, port, _p) = start_bus_with_guards_dir(guards).await;
+    let mut a = connect(port, "caas").await;
+    let mut b = connect(port, "dashboard").await;
+    next_event(&mut a).await;
+    next_event(&mut b).await;
+    for i in 0..4 {
+        match send_with_files(&mut a, i, vec![]).await {
+            FromBus::Reply {
+                result: ReplyResult::Sent { .. },
+                ..
+            } => {}
+            other => panic!("spread-out message {i} should send: {other:?}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    send_with_files(&mut a, 10, vec![]).await;
+    send_with_files(&mut a, 11, vec![]).await;
+    match send_with_files(&mut a, 12, vec![]).await {
+        FromBus::Paused { reason, .. } => assert!(reason.contains("minutes"), "{reason}"),
+        other => panic!("a burst should pause the room: {other:?}"),
+    }
+}
