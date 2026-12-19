@@ -370,7 +370,10 @@ Signals worth knowing:
 - **Interrupting a turn** (Esc or Ctrl-C) fires no `Stop` hook, so the row keeps reading
   "working", then "working? (quiet)", until the session's next turn.
 - **blocked on human** is logged as `blocked_on_human` events (entry and exit only), so the
-  event log shows how long each prompt waited.
+  event log shows how long each prompt waited. The entry event's `message` says what is being
+  asked: "Claude needs your permission to use Bash", or an MCP server's question. It names the
+  tool but never the command or other input, which could hold secrets. Naming the tool needs
+  the `PermissionRequest` hook (re-run `claude-bus init` if you set up before it was added).
 
 Sessions started with `claude-bus launch` skip permission prompts entirely, so they never show
 "blocked on human". That state is for interactive sessions. Claude Code also now defaults to

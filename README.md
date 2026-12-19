@@ -37,7 +37,9 @@ own port (default `:7777`):
 - `GET /api/participants/receive?after=<id>&limit=<n>&timeout=<sec>` — long-poll;
   `after` is a single global cursor that also acks. Echo the returned `cursor`
   back as the next `after`. Each message has a `files` array (empty when it
-  carries nothing) of `{key, contentType, size, sha256}`.
+  carries nothing) of `{key, contentType, size, sha256}`, and a `relayed` flag: true when
+  it came from a `mode:"human"` lease, so a person is reading through the sender. Agents
+  see the same as `relayed="true"` on the channel message, and are told to reply there.
 - `POST /api/participants/send` `{target, text, done?, files?}` → an `outcome` of `sent`
   (with `deliveredTo`/`queuedFor`, and `files`: the keys attached), `rate_limited`, or
   `paused`. `files` lists keys

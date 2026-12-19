@@ -752,6 +752,7 @@ async fn the_migration_adds_the_message_origin_column_to_an_older_database() {
     assert_eq!(rows.len(), 1, "existing data must survive the migration");
     assert_eq!(rows[0].body, "from before the column existed");
     assert!(!rows[0].human, "a pre-existing row defaults to not human");
+    assert!(!rows[0].relayed, "nor relayed");
     assert!(
         rows[0].files.is_empty(),
         "a pre-existing row has no attachments"
@@ -1465,7 +1466,8 @@ async fn attachments_round_trip_on_a_message() {
             "caas",
             "look",
             false,
-            false,
+            true,
+            true,
             std::slice::from_ref(&att),
         )
         .await
@@ -1477,4 +1479,5 @@ async fn attachments_round_trip_on_a_message() {
     let msgs = store.history("protocol", 10).await.unwrap();
     assert_eq!(msgs[0].files, vec![att]);
     assert!(msgs[1].files.is_empty());
+    assert!(msgs[0].relayed && !msgs[1].relayed);
 }

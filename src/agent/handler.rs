@@ -433,7 +433,11 @@ impl rmcp::ServerHandler for Handler {
                                     "[{}] {}{}: {}{}",
                                     m.id,
                                     m.from,
-                                    if m.human { " (human)" } else { "" },
+                                    match (m.human, m.relayed) {
+                                        (_, true) => " (human, relayed)",
+                                        (true, false) => " (human)",
+                                        (false, false) => "",
+                                    },
                                     m.text,
                                     attached
                                 )

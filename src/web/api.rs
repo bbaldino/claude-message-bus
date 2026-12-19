@@ -316,6 +316,8 @@ pub struct Message {
     /// True when the sender carried human authority — a person, or a configured
     /// relayer speaking for one.
     pub human: bool,
+    /// See `FromBus::Message::relayed`.
+    pub relayed: bool,
     #[ts(type = "number")]
     pub created_at: i64,
     /// The files the message carries; empty when none.
@@ -410,6 +412,7 @@ pub(crate) async fn room_messages(
                 body: m.body,
                 done: m.done,
                 human: m.human,
+                relayed: m.relayed,
                 created_at: m.created_at,
                 files: m.files.into_iter().map(MessageFile::from).collect(),
             })

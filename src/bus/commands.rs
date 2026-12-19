@@ -28,6 +28,10 @@ use crate::store::now_ms;
 pub(crate) struct Authority {
     pub human_present: bool,
     pub relayer: bool,
+    /// A human is reading through this connection: a full human-proxy lease, which
+    /// only forwards a person's own words. Not a `--relayer` agent, which writes its
+    /// own prose too, so nobody may be reading behind a given message.
+    pub relayed: bool,
 }
 
 async fn known_rooms(app: &App) -> String {
@@ -215,7 +219,15 @@ pub(crate) async fn do_send(
     let attached: Vec<String> = attachments.iter().map(|a| a.key.clone()).collect();
     let msg_id = match app
         .store
-        .append_message_with_files(&room, me, &text, done, has_human_authority, &attachments)
+        .append_message_with_files(
+            &room,
+            me,
+            &text,
+            done,
+            has_human_authority,
+            authority.relayed,
+            &attachments,
+        )
         .await
     {
         Ok(id) => id,
@@ -237,6 +249,7 @@ pub(crate) async fn do_send(
             text: text.clone(),
             done,
             human: has_human_authority,
+            relayed: authority.relayed,
             files: attachments.clone(),
         };
         if app.registry.send_to(member, event).await {
@@ -258,6 +271,7 @@ pub(crate) async fn do_send(
                 text,
                 done,
                 human: has_human_authority,
+                relayed: authority.relayed,
                 files: attachments,
             },
         )
@@ -682,6 +696,7 @@ pub(crate) async fn handle(
             state_age_ms,
             heartbeat_age_ms,
             reason,
+            message,
             text,
             text_age_ms,
             waiting_on: _,
@@ -696,6 +711,7 @@ pub(crate) async fn handle(
                         state_age_ms,
                         heartbeat_age_ms,
                         reason,
+                        message,
                         text,
                         text_age_ms,
                     },
@@ -703,14 +719,14 @@ pub(crate) async fn handle(
                 )
                 .await;
             if let Some(entered) = t.wait {
+                let mut detail = json!({ "entered": entered, "reason": t.reason, "via": "hook" });
+                // Only when there is one, so the event is otherwise unchanged.
+                if let Some(message) = t.message {
+                    detail["message"] = json!(message);
+                }
                 let _ = app
                     .store
-                    .append_event(
-                        "blocked_on_human",
-                        Some(me),
-                        None,
-                        json!({ "entered": entered, "reason": t.reason, "via": "hook" }),
-                    )
+                    .append_event("blocked_on_human", Some(me), None, detail)
                     .await;
             }
             if let Some(status) = app.statuses.view(me, now).await {
@@ -773,6 +789,7 @@ pub(crate) async fn reply_history(
             done: m.done,
             created_at: m.created_at,
             human: m.human,
+            relayed: m.relayed,
             files: m.files,
         })
         .collect();

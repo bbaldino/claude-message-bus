@@ -560,6 +560,7 @@ mod tests {
                 text: "hi".into(),
                 done: false,
                 human: false,
+                relayed: false,
                 files: vec![],
             },
         )
@@ -584,6 +585,7 @@ mod tests {
                 text: "hi".into(),
                 done: false,
                 human: false,
+                relayed: false,
                 files: vec![],
             },
         )
@@ -612,6 +614,7 @@ mod tests {
                 text: "hi".into(),
                 done: false,
                 human: false,
+                relayed: false,
                 files: vec![],
             },
         )

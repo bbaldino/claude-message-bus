@@ -760,6 +760,7 @@ async fn the_transcript_carries_attachments() {
                 "see",
                 false,
                 false,
+                false,
                 &[claude_bus::proto::Attachment {
                     key: "shot.png".into(),
                     content_type: Some("image/png".into()),

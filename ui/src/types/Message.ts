@@ -6,7 +6,11 @@ export type Message = { id: number, room: string, from: string, body: string, do
  * True when the sender carried human authority — a person, or a configured
  * relayer speaking for one.
  */
-human: boolean, createdAt: number, 
+human: boolean, 
+/**
+ * See `FromBus::Message::relayed`.
+ */
+relayed: boolean, createdAt: number, 
 /**
  * The files the message carries; empty when none.
  */

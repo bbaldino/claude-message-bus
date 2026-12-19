@@ -222,6 +222,8 @@ impl Store {
             .await?;
         self.add_column_if_missing("messages", "files", "TEXT")
             .await?;
+        self.add_column_if_missing("messages", "relayed", "INTEGER NOT NULL DEFAULT 0")
+            .await?;
         Ok(())
     }
 
@@ -598,7 +600,8 @@ impl Store {
             .await
     }
 
-    /// `append_message` for a message that carries attachments.
+    /// `append_message` with everything a live send can carry.
+    #[allow(clippy::too_many_arguments)]
     pub async fn append_message_with_files(
         &self,
         room: &str,
@@ -606,9 +609,10 @@ impl Store {
         body: &str,
         done: bool,
         human: bool,
+        relayed: bool,
         files: &[crate::proto::Attachment],
     ) -> anyhow::Result<i64> {
-        self.insert_message(room, from, body, done, human, files, now_ms())
+        self.insert_message(room, from, body, done, human, relayed, files, now_ms())
             .await
     }
 
@@ -626,7 +630,7 @@ impl Store {
         human: bool,
         created_at: i64,
     ) -> anyhow::Result<i64> {
-        self.insert_message(room, from, body, done, human, &[], created_at)
+        self.insert_message(room, from, body, done, human, false, &[], created_at)
             .await
     }
 
@@ -638,6 +642,7 @@ impl Store {
         body: &str,
         done: bool,
         human: bool,
+        relayed: bool,
         files: &[crate::proto::Attachment],
         created_at: i64,
     ) -> anyhow::Result<i64> {
@@ -648,8 +653,8 @@ impl Store {
             Some(serde_json::to_string(files)?)
         };
         let res = sqlx::query(
-            "INSERT INTO messages (room, from_agent, body, done, created_at, human, files)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO messages (room, from_agent, body, done, created_at, human, relayed, files)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )
         .bind(room)
         .bind(from)
@@ -657,6 +662,7 @@ impl Store {
         .bind(done as i64)
         .bind(created_at)
         .bind(human)
+        .bind(relayed)
         .bind(files)
         .execute(self.pool())
         .await?;
@@ -690,7 +696,7 @@ impl Store {
     pub async fn history(&self, room: &str, limit: i64) -> anyhow::Result<Vec<MessageRow>> {
         let rows = sqlx::query(
             "SELECT * FROM (
-               SELECT id, room, from_agent, body, done, created_at, human, files
+               SELECT id, room, from_agent, body, done, created_at, human, relayed, files
                FROM messages WHERE room = ?1 ORDER BY id DESC LIMIT ?2
              ) ORDER BY id ASC",
         )
@@ -716,7 +722,7 @@ impl Store {
     ) -> anyhow::Result<Vec<MessageRow>> {
         let rows = sqlx::query(
             "SELECT * FROM (
-               SELECT id, room, from_agent, body, done, created_at, human, files
+               SELECT id, room, from_agent, body, done, created_at, human, relayed, files
                FROM messages WHERE room = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3
              ) ORDER BY id ASC",
         )
@@ -773,7 +779,7 @@ impl Store {
     pub async fn undelivered(&self, room: &str, agent: &str) -> anyhow::Result<Vec<MessageRow>> {
         let cursor = self.cursor(room, agent).await?;
         let rows = sqlx::query(
-            "SELECT id, room, from_agent, body, done, created_at, human, files
+            "SELECT id, room, from_agent, body, done, created_at, human, relayed, files
              FROM messages WHERE room = ?1 AND id > ?2 AND from_agent != ?3 ORDER BY id ASC",
         )
         .bind(room)
@@ -806,7 +812,7 @@ impl Store {
         limit: i64,
     ) -> anyhow::Result<Vec<MessageRow>> {
         let rows = sqlx::query(
-            "SELECT m.id, m.room, m.from_agent, m.body, m.done, m.created_at, m.human, m.files
+            "SELECT m.id, m.room, m.from_agent, m.body, m.done, m.created_at, m.human, m.relayed, m.files
              FROM messages m
              JOIN room_members rm ON rm.room = m.room AND rm.agent_name = ?1
              LEFT JOIN cursors c ON c.room = m.room AND c.agent_name = ?1
@@ -1032,6 +1038,7 @@ pub struct MessageRow {
     pub done: bool,
     pub created_at: i64,
     pub human: bool,
+    pub relayed: bool,
     pub files: Vec<crate::proto::Attachment>,
 }
 
@@ -1044,6 +1051,7 @@ fn message_row(r: &sqlx::sqlite::SqliteRow) -> MessageRow {
         done: r.get::<i64, _>("done") != 0,
         created_at: r.get("created_at"),
         human: r.get::<i64, _>("human") != 0,
+        relayed: r.get::<i64, _>("relayed") != 0,
         // A row this binary cannot parse shows no attachments rather than
         // failing the whole read: the message text still matters.
         files: r

@@ -1350,6 +1350,8 @@ async fn a_hook_file_change_reaches_the_bus() {
             changed_at_ms: now,
             heartbeat_at_ms: now,
             reason: Some("permission_prompt".into()),
+            message: None,
+            pending_tool: None,
         },
     )
     .unwrap();
@@ -1376,6 +1378,8 @@ async fn a_state_file_left_by_an_earlier_process_is_ignored() {
         changed_at_ms: hour_ago,
         heartbeat_at_ms: hour_ago,
         reason: Some("permission_prompt".into()),
+        message: None,
+        pending_tool: None,
     };
     claude_bus::agent::status::write(&file, &stale).unwrap();
     let mut a = InProcessAgent::start_with_status_file(
@@ -1397,6 +1401,8 @@ async fn a_state_file_left_by_an_earlier_process_is_ignored() {
             changed_at_ms: now,
             heartbeat_at_ms: now,
             reason: None,
+            message: None,
+            pending_tool: None,
         },
     )
     .unwrap();
@@ -1432,6 +1438,8 @@ async fn status_is_reestablished_after_a_bus_restart() {
             changed_at_ms: now - 3_600_000,
             heartbeat_at_ms: now,
             reason: None,
+            message: None,
+            pending_tool: None,
         },
     )
     .unwrap();
@@ -1653,6 +1661,7 @@ async fn a_new_session_does_not_inherit_a_dead_sessions_blocked_state() {
             state_age_ms: Some(0),
             heartbeat_age_ms: Some(0),
             reason: Some("permission_prompt".into()),
+            message: None,
             text: None,
             text_age_ms: None,
             waiting_on: None,

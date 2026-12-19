@@ -196,6 +196,8 @@ export function createStore(deps: {
       body: frame.text,
       done: frame.done,
       human: frame.human,
+      // Likewise absent from a bus that predates it.
+      relayed: frame.relayed ?? false,
       createdAt: Date.now(),
       // A bus that predates attachments omits the field entirely.
       files: (frame.files ?? []).map((f) => ({
@@ -461,6 +463,7 @@ export function createStore(deps: {
       body: text,
       done,
       human: true,
+      relayed: false,
       // The client's own clock, like the live-push path above and for the same
       // reason: the ack carries no timestamp. A refetch replaces it with the
       // authoritative value.

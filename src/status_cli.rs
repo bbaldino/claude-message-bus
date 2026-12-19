@@ -100,6 +100,7 @@ mod tests {
                 since: 0,
                 last_heartbeat: None,
                 reason: None,
+                message: None,
                 text: None,
                 text_at: None,
                 quiet: false,

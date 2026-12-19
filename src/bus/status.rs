@@ -16,6 +16,8 @@ pub(crate) const TEXT_CAP: usize = 200;
 /// A reason is a short machine word (`permission_prompt`), but it comes from the
 /// agent's side and is shown everywhere the state is, so it is capped too.
 pub(crate) const REASON_CAP: usize = 64;
+/// Comes from the agent's side like the text, so it is capped the same way.
+pub(crate) const MESSAGE_CAP: usize = 200;
 pub(crate) const QUIET_AFTER_MS: i64 = 10 * 60 * 1000;
 
 pub(crate) struct Update {
@@ -23,6 +25,7 @@ pub(crate) struct Update {
     pub state_age_ms: Option<u64>,
     pub heartbeat_age_ms: Option<u64>,
     pub reason: Option<String>,
+    pub message: Option<String>,
     pub text: Option<String>,
     pub text_age_ms: Option<u64>,
 }
@@ -33,6 +36,7 @@ pub(crate) struct Transition {
     /// neither happened (the event log records only entry and exit).
     pub wait: Option<bool>,
     pub reason: Option<String>,
+    pub message: Option<String>,
 }
 
 #[derive(Clone)]
@@ -41,6 +45,7 @@ struct Entry {
     since: i64,
     last_heartbeat: Option<i64>,
     reason: Option<String>,
+    message: Option<String>,
     text: Option<String>,
     text_at: Option<i64>,
     /// Whether an `entered: true` event has been logged with no exit after it.
@@ -82,6 +87,10 @@ impl Statuses {
             .reason
             .map(|r| one_line(&r, REASON_CAP))
             .filter(|r| !r.is_empty());
+        let message = u
+            .message
+            .map(|m| one_line(&m, MESSAGE_CAP))
+            .filter(|m| !m.is_empty());
         let text = u.text.map(|t| truncate_text(&t)).filter(|t| !t.is_empty());
         let text_at = text.as_ref().and(at(now, u.text_age_ms).or(Some(now)));
         let entry = Entry {
@@ -89,6 +98,7 @@ impl Statuses {
             since: at(now, u.state_age_ms).unwrap_or(now),
             last_heartbeat: at(now, u.heartbeat_age_ms),
             reason: reason.clone(),
+            message: message.clone(),
             text,
             text_at,
             wait_open: is,
@@ -97,6 +107,7 @@ impl Statuses {
         Transition {
             wait: (was != is).then_some(is),
             reason,
+            message,
         }
     }
 
@@ -143,6 +154,7 @@ fn view_of(e: &Entry, now: i64) -> StatusView {
         since: e.since,
         last_heartbeat: e.last_heartbeat,
         reason: e.reason.clone(),
+        message: e.message.clone(),
         text: e.text.clone(),
         text_at: e.text_at,
         quiet: e.state == AgentState::Working && now - last_signal > QUIET_AFTER_MS,
@@ -160,6 +172,7 @@ mod tests {
             state_age_ms: Some(0),
             heartbeat_age_ms: Some(0),
             reason: None,
+            message: None,
             text: None,
             text_age_ms: None,
         }
@@ -266,6 +279,18 @@ mod tests {
             Some(r.as_str()),
             "the logged reason too"
         );
+    }
+
+    #[tokio::test]
+    async fn message_is_capped_and_flattened() {
+        let s = Statuses::default();
+        let mut u = blocked();
+        u.message = Some(format!("a\nb{}", "m".repeat(500)));
+        let t = s.apply("a", u, 0).await;
+        let m = s.view("a", 0).await.unwrap().message.unwrap();
+        assert_eq!(m.chars().count(), MESSAGE_CAP);
+        assert!(!m.contains('\n'), "{m:?}");
+        assert_eq!(t.message, Some(m), "the logged message too");
     }
 
     #[tokio::test]

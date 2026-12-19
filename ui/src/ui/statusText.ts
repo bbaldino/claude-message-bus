@@ -29,8 +29,8 @@ export function statusText(s: StatusView, online: boolean, now: number): string 
     ? `offline, was ${WORD[s.state]} ${heard} ago`
     : s.quiet
       ? `working? (quiet) ${heard}`
-      : s.state === 'blocked_on_human' && s.reason
-        ? `${WORD[s.state]} (${s.reason}) ${since}`
+      : s.state === 'blocked_on_human' && (s.message ?? s.reason)
+        ? `${WORD[s.state]} (${s.message ?? s.reason}) ${since}`
         : `${WORD[s.state]} ${since}`
   if (s.text) {
     out += `: ${s.text}`

@@ -732,6 +732,7 @@ async fn connection(socket: WebSocket, app: App) {
                     commands::Authority {
                         human_present: is_human,
                         relayer: false,
+                        relayed: false,
                     },
                 )
                 .await;

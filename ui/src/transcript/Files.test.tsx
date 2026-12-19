@@ -129,6 +129,7 @@ test('an appended message still counts toward unseen when the transcript measure
     body: 'first',
     done: true,
     human: false,
+    relayed: false,
     createdAt: 1,
     files: [],
   }
@@ -151,6 +152,7 @@ test('an appended message still counts toward unseen when the transcript measure
         body: 'second',
         done: true,
         human: false,
+        relayed: false,
         createdAt: 2,
         files: [],
       },

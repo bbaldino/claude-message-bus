@@ -7,6 +7,7 @@ const sv = (over: Partial<StatusView>): StatusView => ({
   since: 0,
   last_heartbeat: null,
   reason: null,
+  message: null,
   text: null,
   text_at: null,
   quiet: false,
@@ -26,6 +27,17 @@ test('matches the Rust renderer for the common cases', () => {
   expect(
     statusText(sv({ state: 'blocked_on_human', reason: 'permission_prompt' }), true, 120_000),
   ).toBe('blocked on human (permission_prompt) 2m')
+  expect(
+    statusText(
+      sv({
+        state: 'blocked_on_human',
+        reason: 'permission_prompt',
+        message: 'Claude needs your permission to use Bash',
+      }),
+      true,
+      120_000,
+    ),
+  ).toBe('blocked on human (Claude needs your permission to use Bash) 2m')
 })
 
 test('offline and quiet count from the last signal, like the Rust renderer', () => {
