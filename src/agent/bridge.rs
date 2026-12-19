@@ -258,6 +258,7 @@ async fn dispatch(
             text,
             done,
             human,
+            relayed,
             files,
         } => {
             eprintln!("[agent] recv ← {from} in {room} (msg {id})");
@@ -271,6 +272,10 @@ async fn dispatch(
                 // another agent did. `instructions` splits its restraint on this.
                 "human": human.to_string(),
             });
+            // Only when true, so an ordinary message's tag is unchanged.
+            if relayed {
+                meta["relayed"] = json!("true");
+            }
             // Only when there are some, so an ordinary message's tag is unchanged.
             // The keys are in this room: `get_file` with `room` and a key reads one.
             if !files.is_empty() {

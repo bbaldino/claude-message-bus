@@ -19,13 +19,14 @@ pub fn run(args: &[String]) {
 }
 
 fn try_run(args: &[String]) -> anyhow::Result<()> {
-    // Read (and discard) stdin first, whatever happens next, so Claude Code's write
-    // to the pipe never blocks or fails. Nothing in it is needed: the file is keyed
-    // by the Claude Code pid, not the `session_id` stdin carries (see
-    // `status::status_key_for_pid`).
+    // Read stdin first, whatever happens next, so Claude Code's write to the pipe never
+    // blocks or fails. It only adds detail (see `status::Payload`), so input that does
+    // not parse counts as none. The file is keyed by the Claude Code pid, not the
+    // `session_id` stdin carries (see `status::status_key_for_pid`).
     let mut buf = Vec::new();
     let _ = std::io::stdin().take(MAX_STDIN).read_to_end(&mut buf);
-    let Some(ev) = status::HookEvent::parse(args) else {
+    let payload = serde_json::from_slice(&buf).unwrap_or_default();
+    let Some(ev) = status::HookEvent::parse(args, payload) else {
         anyhow::bail!("unknown hook event {args:?}");
     };
     let key = status::status_key_for_pid(claude_pid());

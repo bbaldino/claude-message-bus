@@ -162,9 +162,8 @@ pub fn merge_allowlist(existing: Option<Value>, tools: &[&str]) -> Value {
 
 /// The status hooks `init` installs. Matchers on `Notification` are what keep the
 /// idle reminder (`idle_prompt`) from ever reaching us: only the prompt types that
-/// genuinely wait on the human are listed, and the type travels as an argument so
-/// no undocumented payload field is needed.
-pub const HOOKS: [(&str, Option<&str>, &str); 8] = [
+/// genuinely wait on the human are listed, and the type travels as an argument.
+pub const HOOKS: [(&str, Option<&str>, &str); 9] = [
     ("UserPromptSubmit", None, "claude-bus hook prompt-submit"),
     ("PreToolUse", None, "claude-bus hook tool-use"),
     // `PreToolUse` fires *before* a permission prompt (spike, 2026-10-06), so the first
@@ -172,6 +171,14 @@ pub const HOOKS: [(&str, Option<&str>, &str); 8] = [
     // long-running command would read "blocked" until it finished.
     ("PostToolUse", None, "claude-bus hook tool-use"),
     ("PostToolUseFailure", None, "claude-bus hook tool-use"),
+    // The permission notification does not name the tool; this event does, and fires
+    // about 6 seconds before it (spike, 2026-12-18, Claude Code 2.1.353). It prints
+    // nothing, so it makes no permission decision.
+    (
+        "PermissionRequest",
+        None,
+        "claude-bus hook permission-request",
+    ),
     ("Stop", None, "claude-bus hook stop"),
     (
         "Notification",

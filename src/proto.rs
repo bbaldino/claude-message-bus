@@ -153,6 +153,11 @@ pub enum ToBus {
         /// `blocked_on_human` (`permission_prompt`).
         #[serde(default)]
         reason: Option<String>,
+        /// What a blocked agent is asking, in words: "Claude needs your permission to
+        /// use Bash". Names the tool at most, never its input, because it is logged
+        /// and relayed off the machine.
+        #[serde(default)]
+        message: Option<String>,
         #[serde(default)]
         text: Option<String>,
         #[serde(default)]
@@ -178,6 +183,9 @@ pub struct HistoryItem {
     /// path sends only an `Unread` summary, never a replay.
     #[serde(default)]
     pub human: bool,
+    /// See `FromBus::Message::relayed`.
+    #[serde(default)]
+    pub relayed: bool,
     /// The files the message carries, as snapshotted when it was sent.
     #[serde(default)]
     pub files: Vec<Attachment>,
@@ -216,6 +224,9 @@ pub struct StatusView {
     #[ts(type = "number | null")]
     pub last_heartbeat: Option<i64>,
     pub reason: Option<String>,
+    /// What a blocked agent is asking. See `ToBus::Status::message`.
+    #[serde(default)]
+    pub message: Option<String>,
     pub text: Option<String>,
     #[ts(type = "number | null")]
     pub text_at: Option<i64>,
@@ -360,6 +371,11 @@ pub enum FromBus {
         /// deserializing — the same constraint that governs `Register.human`.
         #[serde(default)]
         human: bool,
+        /// Whether a human is reading through the sender: it came from an HTTP lease
+        /// holding the full human grant, which only forwards a person's own words. Set
+        /// by the bus, never by the sender. Absent means `false`, as for `human`.
+        #[serde(default)]
+        relayed: bool,
         /// The files this message carries. Absent means none, for the same
         /// reason as `human`.
         #[serde(default)]
@@ -506,6 +522,7 @@ mod tests {
             state_age_ms: Some(4_210),
             heartbeat_age_ms: Some(10),
             reason: Some("permission_prompt".into()),
+            message: Some("Claude needs your permission to use Bash".into()),
             text: Some("voice-fit run 3/5".into()),
             text_age_ms: Some(300_000),
             waiting_on: None,
@@ -524,6 +541,7 @@ mod tests {
                 state_age_ms: None,
                 heartbeat_age_ms: None,
                 reason: None,
+                message: None,
                 text: None,
                 text_age_ms: None,
                 waiting_on: None,
@@ -549,6 +567,7 @@ mod tests {
             text: "hi".into(),
             done: false,
             human: false,
+            relayed: false,
             files: vec![],
         };
         let json = serde_json::to_value(&msg).unwrap();

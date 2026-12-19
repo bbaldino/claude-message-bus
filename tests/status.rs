@@ -8,6 +8,7 @@ fn status(state: AgentState) -> ToBus {
         state_age_ms: Some(0),
         heartbeat_age_ms: Some(0),
         reason: None,
+        message: None,
         text: None,
         text_age_ms: None,
         waiting_on: None,
@@ -73,6 +74,26 @@ async fn entering_and_leaving_blocked_writes_exactly_two_events() {
         assert_eq!(keys, ["entered", "reason", "via"], "{ev:?}");
         assert_eq!(detail["via"], "hook", "{ev:?}");
     }
+}
+
+#[tokio::test]
+async fn a_blocked_agents_question_reaches_the_event_and_the_status() {
+    let (_dir, port) = common::start_bus().await;
+    let mut a = common::connect(port, "caas").await;
+    common::next_event(&mut a).await;
+    let asking = "Claude needs your permission to use Bash";
+    let mut b = status(AgentState::BlockedOnHuman);
+    if let ToBus::Status { message, .. } = &mut b {
+        *message = Some(asking.into());
+    }
+    common::send(&mut a, &b).await;
+    assert!(
+        common::wait_until(|| async { events_of(port, "blocked_on_human").await.len() == 1 }).await
+    );
+    let ev = events_of(port, "blocked_on_human").await;
+    assert_eq!(ev[0]["detail"]["message"], asking, "{ev:?}");
+    let agents = common::get_json(port, "/api/agents").await;
+    assert_eq!(agents[0]["status"]["message"], asking, "{agents}");
 }
 
 #[tokio::test]

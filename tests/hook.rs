@@ -138,3 +138,29 @@ fn an_unwritable_state_dir_is_not_an_error() {
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn a_permission_prompt_names_the_tool_but_never_its_input() {
+    // Payloads as Claude Code 2.1.353 sends them.
+    let dir = tempfile::tempdir().unwrap();
+    let out = hook(
+        dir.path(),
+        &["permission-request"],
+        br#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"echo s3cret"}}"#,
+    );
+    assert!(out.status.success());
+    assert!(
+        out.stdout.is_empty(),
+        "output here could decide the permission: {:?}",
+        out.stdout
+    );
+    hook(
+        dir.path(),
+        &["blocked", "permission_prompt"],
+        br#"{"hook_event_name":"Notification","message":"Claude needs your permission","notification_type":"permission_prompt"}"#,
+    );
+    let state = state_in(dir.path().join("claude-bus/status/claude-4242.json"));
+    assert_eq!(state["state"], "blocked_on_human");
+    assert_eq!(state["message"], "Claude needs your permission to use Bash");
+    assert!(!state.to_string().contains("s3cret"), "{state}");
+}

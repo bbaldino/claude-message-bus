@@ -39,6 +39,12 @@ relayer: boolean, } | { "type": "observing", name: string, } | { "type": "reply"
  */
 human: boolean, 
 /**
+ * Whether a human is reading through the sender: it came from an HTTP lease
+ * holding the full human grant, which only forwards a person's own words. Set
+ * by the bus, never by the sender. Absent means `false`, as for `human`.
+ */
+relayed: boolean, 
+/**
  * The files this message carries. Absent means none, for the same
  * reason as `human`.
  */

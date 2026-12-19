@@ -8,6 +8,7 @@
 mod common;
 
 use claude_bus::bus::participant::ParticipantConfig;
+use claude_bus::proto::FromBus;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -519,6 +520,7 @@ async fn an_http_participant_does_not_inherit_a_previous_holders_status() {
             state_age_ms: Some(0),
             heartbeat_age_ms: Some(0),
             reason: None,
+            message: None,
             text: Some("the websocket session's words".into()),
             text_age_ms: Some(0),
             waiting_on: None,
@@ -896,4 +898,112 @@ async fn a_file_stored_with_an_unusable_content_type_is_still_fetchable() {
         "{head}"
     );
     assert!(!head.contains("X-Injected"), "{head}");
+}
+
+#[tokio::test]
+async fn only_a_human_proxys_messages_are_marked_relayed() {
+    let cfg = ParticipantConfig {
+        relayer_secret: Some("s".into()),
+        ..Default::default()
+    };
+    let (_d, port, _p) = common::start_bus_with_participants_dir(cfg).await;
+    let mut caas = common::connect(port, "caas").await;
+    common::next_event(&mut caas).await; // Registered
+    let reader = register_token(port, "reader").await;
+
+    // `relayer` carries human authority too, but may write its own prose.
+    for (name, mode, want) in [("raven", "human", true), ("hubby", "relayer", false)] {
+        let (_s, body) = post_json_headers(
+            port,
+            "/api/participants",
+            json!({ "name": name, "mode": mode }),
+            &[("X-Relayer-Secret", "s")],
+        )
+        .await;
+        let token = token_of(&body);
+        for to in ["caas", "reader"] {
+            let (st, b) = post_json_headers(
+                port,
+                "/api/participants/send",
+                json!({ "target": { "kind": "agent", "name": to }, "text": "hi" }),
+                &[("X-Participant-Token", &token)],
+            )
+            .await;
+            assert_eq!(st, 200, "{b}");
+        }
+        match common::next_message(&mut caas).await {
+            FromBus::Message { human, relayed, .. } => {
+                assert_eq!((human, relayed), (true, want), "{name}")
+            }
+            other => panic!("expected Message, got {other:?}"),
+        }
+        let room = format!("/api/rooms/dm:caas%7C{name}/messages?limit=5");
+        let rows = common::get_json(port, &room).await;
+        assert_eq!(rows[0]["relayed"], want, "{rows}");
+    }
+
+    let (_s, body) = get_headers(
+        port,
+        "/api/participants/receive?after=0&timeout=2",
+        &[("X-Participant-Token", &reader)],
+    )
+    .await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let got: Vec<_> = v["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["from"].as_str().unwrap(), m["relayed"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(got, [("raven", true), ("hubby", false)], "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_sees_relayed_on_the_tag_and_in_history() {
+    let cfg = ParticipantConfig {
+        relayer_secret: Some("s".into()),
+        ..Default::default()
+    };
+    let (_d, port, _p) = common::start_bus_with_participants_dir(cfg).await;
+    let mut a = common::InProcessAgent::start(format!("ws://127.0.0.1:{port}/ws"), "hub");
+    common::initialize(&mut a).await;
+    a.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .await;
+    assert!(common::wait_until(|| common::agent_is_online(port, "hub")).await);
+
+    for (name, mode) in [("raven", "human"), ("hubby", "relayer")] {
+        let (_s, body) = post_json_headers(
+            port,
+            "/api/participants",
+            json!({ "name": name, "mode": mode }),
+            &[("X-Relayer-Secret", "s")],
+        )
+        .await;
+        post_json_headers(
+            port,
+            "/api/participants/send",
+            json!({ "target": { "kind": "agent", "name": "hub" }, "text": "hi" }),
+            &[("X-Participant-Token", &token_of(&body))],
+        )
+        .await;
+        let note = a.next_notification("notifications/claude/channel").await;
+        let meta = &note["params"]["meta"];
+        assert_eq!(meta["from"], name, "{note}");
+        // Absent, not "false": an ordinary message's tag is unchanged.
+        let want = (mode == "human").then_some("true");
+        assert_eq!(meta.get("relayed").and_then(Value::as_str), want, "{note}");
+    }
+
+    a.send(json!({
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": { "name": "history", "arguments": { "room": "dm:hub|raven" } }
+    }))
+    .await;
+    let reply = loop {
+        let v = a.next_json().await;
+        if v["id"] == 9 {
+            break v.to_string();
+        }
+    };
+    assert!(reply.contains("raven (human, relayed): hi"), "{reply}");
 }

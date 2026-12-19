@@ -235,6 +235,7 @@ pub(crate) async fn send(
     let authority = Authority {
         human_present: lease.human_present,
         relayer: lease.relayer,
+        relayed: lease.human_present,
     };
     match do_send(
         &app,
@@ -298,6 +299,8 @@ pub(crate) struct MessageDto {
     body: String,
     done: bool,
     human: bool,
+    /// See `FromBus::Message::relayed`.
+    relayed: bool,
     created_at: i64,
     /// Always present, empty when the message carries nothing, so a client can
     /// iterate it without a presence check.
@@ -314,6 +317,7 @@ impl From<MessageRow> for MessageDto {
             body: m.body,
             done: m.done,
             human: m.human,
+            relayed: m.relayed,
             created_at: m.created_at,
             files: m.files.into_iter().map(Into::into).collect(),
         }

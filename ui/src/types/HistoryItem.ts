@@ -9,6 +9,10 @@ export type HistoryItem = { id: number, from: string, text: string, done: boolea
  */
 human: boolean, 
 /**
+ * See `FromBus::Message::relayed`.
+ */
+relayed: boolean, 
+/**
  * The files the message carries, as snapshotted when it was sent.
  */
 files: Array<Attachment>, };

@@ -158,6 +158,7 @@ test('a status push patches the matching rail agent, leaving the other untouched
     since: 1,
     last_heartbeat: null,
     reason: null,
+    message: null,
     text: null,
     text_at: null,
     quiet: false,
@@ -197,6 +198,7 @@ test('a status push patches the matching rail agent, leaving the other untouched
     since: 2,
     last_heartbeat: null,
     reason: 'permission_prompt',
+    message: null,
     text: null,
     text_at: null,
     quiet: false,
@@ -238,6 +240,7 @@ test('a pushed message is normalised into the stored message shape', () => {
     text: 'hello',
     done: false,
     human: false,
+    relayed: false,
   })
   const m = store.getState().messages[0]
   expect(m.body).toBe('hello')
@@ -262,6 +265,7 @@ test('a pushed message keeps its attachments in the stored shape', () => {
     text: 'see',
     done: false,
     human: false,
+    relayed: false,
     files: [{ key: 'shot.png', content_type: 'image/png', size: 4, sha256: 'ab' }],
   })
   // A bus that predates attachments sends no `files` at all.
@@ -273,6 +277,7 @@ test('a pushed message keeps its attachments in the stored shape', () => {
     text: 'plain',
     done: false,
     human: false,
+    relayed: false,
   })
   const [withFile, plain] = store.getState().messages
   expect(withFile.files).toEqual([
@@ -303,6 +308,7 @@ test('a pushed message for another room never enters the transcript', () => {
     text: 'not here',
     done: false,
     human: false,
+    relayed: false,
   })
   expect(store.getState().messages).toEqual([])
 })
@@ -349,6 +355,7 @@ test('selecting a room loads its history and its events', async () => {
       body: 'hi',
       done: false,
       human: false,
+      relayed: false,
       createdAt: 1,
       files: [],
     },
@@ -436,6 +443,7 @@ function msg(id: number) {
     body: `m${id}`,
     done: false,
     human: false,
+    relayed: false,
     createdAt: id,
     files: [],
   }
@@ -510,6 +518,7 @@ test('loadOlder in flight when the room changes clears loadingOlder and a later 
     body: `o${id}`,
     done: false,
     human: false,
+    relayed: false,
     createdAt: id,
     files: [],
   })
@@ -757,6 +766,7 @@ test('a message already in the transcript is not appended twice', () => {
     text: 'hi',
     done: false,
     human: false,
+    relayed: false,
   }
   live.emit('message', frame)
   live.emit('message', frame)
@@ -793,6 +803,7 @@ test('the observer copy of a just-sent message does not duplicate it', async () 
     text: 'hello',
     done: false,
     human: true,
+    relayed: false,
   })
   expect(store.getState().messages.filter((m) => m.id === 42)).toHaveLength(1)
 })

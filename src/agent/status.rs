@@ -22,24 +22,75 @@ pub struct HookState {
     pub heartbeat_at_ms: i64,
     #[serde(default)]
     pub reason: Option<String>,
+    /// What a blocked session is asking. Never includes a tool's input.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// The latest permission request, held for the notification that follows it.
+    #[serde(default)]
+    pub pending_tool: Option<PendingTool>,
+}
+
+/// Claude Code's permission notification says only "Claude needs your permission".
+/// The `PermissionRequest` hook, which fires about 6 seconds earlier, names the tool,
+/// so that hook leaves the name here for the notification hook to use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingTool {
+    pub name: String,
+    pub at_ms: i64,
+}
+
+/// How long a permission request may wait for its notification. Past this, it was
+/// settled some way that left no trace here, and naming it would be wrong.
+const PENDING_TOOL_MS: i64 = 30_000;
+
+/// The state file is polled every second and each change goes over the wire.
+const MESSAGE_CAP: usize = 200;
+
+/// What the hooks need from the JSON Claude Code pipes them. Everything is optional:
+/// missing or unparseable input means "no detail", never a failed hook. `tool_input`
+/// is deliberately not read, since it can hold secrets.
+#[derive(Debug, Default, Deserialize)]
+pub struct Payload {
+    #[serde(default)]
+    pub hook_event_name: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookEvent {
     PromptSubmit,
-    ToolUse,
+    /// `finished` names the tool when this is the end of its run, not the start.
+    ToolUse {
+        finished: Option<String>,
+    },
     Stop,
-    /// Carries the Notification matcher type that fired it, e.g. `permission_prompt`.
-    Blocked(String),
+    /// A tool is about to need permission; carries its name.
+    PermissionRequest(String),
+    Blocked {
+        /// The Notification matcher type that fired it, e.g. `permission_prompt`.
+        kind: String,
+        message: Option<String>,
+    },
 }
 
 impl HookEvent {
-    pub fn parse(args: &[String]) -> Option<HookEvent> {
+    pub fn parse(args: &[String], payload: Payload) -> Option<HookEvent> {
         match args.first().map(String::as_str)? {
             "prompt-submit" => Some(HookEvent::PromptSubmit),
-            "tool-use" => Some(HookEvent::ToolUse),
+            "tool-use" => Some(HookEvent::ToolUse {
+                finished: payload
+                    .tool_name
+                    .filter(|_| payload.hook_event_name.as_deref() != Some("PreToolUse")),
+            }),
+            "permission-request" => payload.tool_name.map(HookEvent::PermissionRequest),
             "stop" => Some(HookEvent::Stop),
-            "blocked" => args.get(1).map(|t| HookEvent::Blocked(t.clone())),
+            "blocked" => args.get(1).map(|t| HookEvent::Blocked {
+                kind: t.clone(),
+                message: payload.message.filter(|m| !m.trim().is_empty()),
+            }),
             _ => None,
         }
     }
@@ -48,13 +99,62 @@ impl HookEvent {
 /// The file to write, or `None` when nothing changed and no heartbeat is due.
 /// Skipping redundant writes is what keeps a `tool-use` hook cheap on every tool call.
 pub fn next(prev: Option<&HookState>, ev: &HookEvent, now_ms: i64) -> Option<HookState> {
-    let (state, reason) = match ev {
-        HookEvent::PromptSubmit | HookEvent::ToolUse => (AgentState::Working, None),
-        HookEvent::Stop => (AgentState::Idle, None),
-        HookEvent::Blocked(t) => (AgentState::BlockedOnHuman, Some(t.clone())),
+    let pending = prev.and_then(|p| p.pending_tool.clone());
+    let (state, reason, message, pending_tool) = match ev {
+        HookEvent::PromptSubmit => (AgentState::Working, None, None, None),
+        // Tools can run in parallel, so only the pending tool's own finish settles it.
+        HookEvent::ToolUse { finished } => (
+            AgentState::Working,
+            None,
+            None,
+            pending.filter(|p| finished.as_ref() != Some(&p.name)),
+        ),
+        HookEvent::Stop => (AgentState::Idle, None, None, None),
+        // Not blocked yet: the request may be settled before anyone is asked. The
+        // notification is what says a human is being waited on.
+        HookEvent::PermissionRequest(name) => {
+            let tool = PendingTool {
+                name: name.clone(),
+                at_ms: now_ms,
+            };
+            return Some(match prev {
+                Some(p) => HookState {
+                    heartbeat_at_ms: now_ms,
+                    pending_tool: Some(tool),
+                    ..p.clone()
+                },
+                None => HookState {
+                    state: AgentState::Working,
+                    changed_at_ms: now_ms,
+                    heartbeat_at_ms: now_ms,
+                    reason: None,
+                    message: None,
+                    pending_tool: Some(tool),
+                },
+            });
+        }
+        HookEvent::Blocked { kind, message } => {
+            let tool = pending
+                .filter(|p| kind == "permission_prompt" && now_ms - p.at_ms <= PENDING_TOOL_MS);
+            let message = match tool {
+                Some(p) => Some(format!("Claude needs your permission to use {}", p.name)),
+                None => message.clone(),
+            };
+            (
+                AgentState::BlockedOnHuman,
+                Some(kind.clone()),
+                message.map(|m| m.chars().take(MESSAGE_CAP).collect()),
+                None,
+            )
+        }
     };
     match prev {
-        Some(p) if p.state == state && p.reason == reason => {
+        Some(p)
+            if p.state == state
+                && p.reason == reason
+                && p.message == message
+                && p.pending_tool == pending_tool =>
+        {
             (now_ms - p.heartbeat_at_ms >= HEARTBEAT_EVERY_MS).then(|| HookState {
                 heartbeat_at_ms: now_ms,
                 ..p.clone()
@@ -62,9 +162,14 @@ pub fn next(prev: Option<&HookState>, ev: &HookEvent, now_ms: i64) -> Option<Hoo
         }
         _ => Some(HookState {
             state,
-            changed_at_ms: now_ms,
+            // Only a change of state restarts "since"; a settled pending tool is not one.
+            changed_at_ms: prev
+                .filter(|p| p.state == state && p.reason == reason && p.message == message)
+                .map_or(now_ms, |p| p.changed_at_ms),
             heartbeat_at_ms: now_ms,
             reason,
+            message,
+            pending_tool,
         }),
     }
 }
@@ -143,6 +248,7 @@ impl LocalStatus {
             state_age_ms: h.and_then(|h| age(now_ms, h.changed_at_ms)),
             heartbeat_age_ms: h.and_then(|h| age(now_ms, h.heartbeat_at_ms)),
             reason: h.and_then(|h| h.reason.clone()),
+            message: h.and_then(|h| h.message.clone()),
             text: self.text.as_ref().map(|(t, _)| t.clone()),
             text_age_ms: self.text.as_ref().and_then(|(_, at)| age(now_ms, *at)),
             waiting_on: None,
@@ -161,7 +267,74 @@ mod tests {
             changed_at_ms: changed,
             heartbeat_at_ms: hb,
             reason: None,
+            message: None,
+            pending_tool: None,
         }
+    }
+
+    fn tool_use(finished: Option<&str>) -> HookEvent {
+        HookEvent::ToolUse {
+            finished: finished.map(String::from),
+        }
+    }
+
+    fn blocked(kind: &str, message: Option<&str>) -> HookEvent {
+        HookEvent::Blocked {
+            kind: kind.into(),
+            message: message.map(String::from),
+        }
+    }
+
+    /// A working session that asked to use Bash at 1000.
+    fn asked_for_bash() -> HookState {
+        let ev = HookEvent::PermissionRequest("Bash".into());
+        next(Some(&st(Working, 500, 500)), &ev, 1_000).unwrap()
+    }
+
+    fn message_after(s: &HookState, ev: &HookEvent, now: i64) -> Option<String> {
+        next(Some(s), ev, now).unwrap().message
+    }
+
+    const BARE: &str = "Claude needs your permission";
+
+    #[test]
+    fn a_permission_request_names_the_tool_in_the_prompt_that_follows() {
+        let asked = asked_for_bash();
+        assert_eq!((asked.state, asked.changed_at_ms), (Working, 500));
+        let ev = blocked("permission_prompt", Some(BARE));
+        assert_eq!(
+            message_after(&asked, &ev, 7_000).as_deref(),
+            Some("Claude needs your permission to use Bash")
+        );
+    }
+
+    #[test]
+    fn a_settled_or_old_request_is_not_named() {
+        let asked = asked_for_bash();
+        let ev = blocked("permission_prompt", Some(BARE));
+        let done = next(Some(&asked), &tool_use(Some("Bash")), 1_001).unwrap();
+        assert_eq!(done.changed_at_ms, 500, "still the same working spell");
+        assert_eq!(message_after(&done, &ev, 7_000).as_deref(), Some(BARE));
+        let late = 1_000 + PENDING_TOOL_MS + 1;
+        assert_eq!(message_after(&asked, &ev, late).as_deref(), Some(BARE));
+        let stopped = next(Some(&asked), &HookEvent::Stop, 2_000).unwrap();
+        assert_eq!(message_after(&stopped, &ev, 7_000).as_deref(), Some(BARE));
+    }
+
+    #[test]
+    fn another_tool_finishing_keeps_the_request() {
+        let asked = asked_for_bash();
+        assert_eq!(next(Some(&asked), &tool_use(Some("Read")), 2_000), None);
+    }
+
+    #[test]
+    fn an_elicitation_keeps_its_own_message() {
+        let ev = blocked("elicitation_dialog", Some("Which environment?"));
+        assert_eq!(
+            message_after(&asked_for_bash(), &ev, 2_000).as_deref(),
+            Some("Which environment?")
+        );
+        assert_eq!(next(None, &blocked("x", None), 5).unwrap().message, None);
     }
 
     #[test]
@@ -170,9 +343,9 @@ mod tests {
             next(None, &HookEvent::PromptSubmit, 5).unwrap().state,
             Working
         );
-        assert_eq!(next(None, &HookEvent::ToolUse, 5).unwrap().state, Working);
+        assert_eq!(next(None, &tool_use(None), 5).unwrap().state, Working);
         assert_eq!(next(None, &HookEvent::Stop, 5).unwrap().state, Idle);
-        let b = next(None, &HookEvent::Blocked("permission_prompt".into()), 5).unwrap();
+        let b = next(None, &blocked("permission_prompt", None), 5).unwrap();
         assert_eq!(
             (b.state, b.reason.as_deref()),
             (BlockedOnHuman, Some("permission_prompt"))
@@ -189,10 +362,10 @@ mod tests {
     fn same_state_only_rewrites_for_a_due_heartbeat() {
         let prev = st(Working, 0, 0);
         assert_eq!(
-            next(Some(&prev), &HookEvent::ToolUse, HEARTBEAT_EVERY_MS - 1),
+            next(Some(&prev), &tool_use(None), HEARTBEAT_EVERY_MS - 1),
             None
         );
-        let n = next(Some(&prev), &HookEvent::ToolUse, HEARTBEAT_EVERY_MS).unwrap();
+        let n = next(Some(&prev), &tool_use(None), HEARTBEAT_EVERY_MS).unwrap();
         assert_eq!(
             (n.changed_at_ms, n.heartbeat_at_ms),
             (0, HEARTBEAT_EVERY_MS)
@@ -205,28 +378,34 @@ mod tests {
             reason: Some("permission_prompt".into()),
             ..st(BlockedOnHuman, 0, 0)
         };
-        let n = next(Some(&blocked), &HookEvent::ToolUse, 10).unwrap();
+        let n = next(Some(&blocked), &tool_use(None), 10).unwrap();
         assert_eq!((n.state, n.reason), (Working, None));
     }
 
     #[test]
     fn args_parse() {
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parse = |v: &[&str], json: &str| {
+            let args: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+            HookEvent::parse(&args, serde_json::from_str(json).unwrap_or_default())
+        };
+        assert_eq!(parse(&["prompt-submit"], ""), Some(HookEvent::PromptSubmit));
+        assert_eq!(parse(&["tool-use"], ""), Some(tool_use(None)));
+        assert_eq!(parse(&["stop"], ""), Some(HookEvent::Stop));
         assert_eq!(
-            HookEvent::parse(&a(&["prompt-submit"])),
-            Some(HookEvent::PromptSubmit)
+            parse(&["blocked", "elicitation_dialog"], ""),
+            Some(blocked("elicitation_dialog", None))
         );
+        assert_eq!(parse(&["blocked"], ""), None);
+        assert_eq!(parse(&["teleport"], ""), None);
+        let pre = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#;
+        assert_eq!(parse(&["tool-use"], pre), Some(tool_use(None)));
+        let post = r#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#;
+        assert_eq!(parse(&["tool-use"], post), Some(tool_use(Some("Bash"))));
         assert_eq!(
-            HookEvent::parse(&a(&["tool-use"])),
-            Some(HookEvent::ToolUse)
+            parse(&["permission-request"], r#"{"tool_name":"Bash"}"#),
+            Some(HookEvent::PermissionRequest("Bash".into()))
         );
-        assert_eq!(HookEvent::parse(&a(&["stop"])), Some(HookEvent::Stop));
-        assert_eq!(
-            HookEvent::parse(&a(&["blocked", "elicitation_dialog"])),
-            Some(HookEvent::Blocked("elicitation_dialog".into()))
-        );
-        assert_eq!(HookEvent::parse(&a(&["blocked"])), None);
-        assert_eq!(HookEvent::parse(&a(&["teleport"])), None);
+        assert_eq!(parse(&["permission-request"], ""), None);
     }
 
     #[test]

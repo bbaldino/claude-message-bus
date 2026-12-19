@@ -33,8 +33,9 @@ pub fn render_status(s: &StatusView, online: bool, now: i64) -> String {
     } else if s.quiet {
         format!("working? (quiet) {heard}")
     } else if let Some(r) = s
-        .reason
+        .message
         .as_deref()
+        .or(s.reason.as_deref())
         .filter(|_| s.state == AgentState::BlockedOnHuman)
     {
         format!("{} ({r}) {since}", state_word(s.state))
@@ -66,6 +67,7 @@ mod tests {
             since,
             last_heartbeat: None,
             reason: None,
+            message: None,
             text: text.map(String::from),
             text_at: text.map(|_| since),
             quiet,
@@ -126,6 +128,11 @@ mod tests {
         assert_eq!(
             render_status(&s, true, 2 * 60_000),
             "blocked on human (permission_prompt) 2m"
+        );
+        s.message = Some("Claude needs your permission to use Bash".into());
+        assert_eq!(
+            render_status(&s, true, 2 * 60_000),
+            "blocked on human (Claude needs your permission to use Bash) 2m"
         );
     }
 
